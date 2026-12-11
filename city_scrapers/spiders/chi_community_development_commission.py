@@ -1,3 +1,5 @@
+import re
+
 from city_scrapers_core.constants import NOT_CLASSIFIED
 from city_scrapers_core.items import Meeting
 from city_scrapers_core.spiders import CityScrapersSpider
@@ -26,6 +28,12 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         Change the `_parse_title`, `_parse_start`, etc methods to fit your scraping
         needs.
         """
+        heading = response.xpath('//h3[contains(., "Meeting Schedule")]')
+        heading_text = heading.xpath("string()").get(default="").strip()
+        year = self._parse_year(heading_text)
+        table = heading.xpath("following-sibling::table[1]")
+        for cell in table.css("td"):
+            print("YEAR:", year, "| CELL:", cell.get()[:80])
         for item in response.css(".meetings"):
             meeting = Meeting(
                 title=self._parse_title(item),
@@ -44,6 +52,13 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             meeting["id"] = self._get_id(meeting)
 
             yield meeting
+
+    def _parse_year(self, heading_text):
+        """Return the 4-digit year found in the text, or None if there isn't one."""
+        match = re.search(r"\d{4}", heading_text)
+        if match is None:
+            return None
+        return int(match.group())
 
     def _parse_title(self, item):
         """Parse or generate meeting title."""

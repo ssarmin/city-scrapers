@@ -28,12 +28,13 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         Change the `_parse_title`, `_parse_start`, etc methods to fit your scraping
         needs.
         """
-        heading = response.xpath('//h3[contains(., "Meeting Schedule")]')
-        heading_text = heading.xpath("string()").get(default="").strip()
-        year = self._parse_year(heading_text)
-        table = heading.xpath("following-sibling::table[1]")
-        for cell in table.css("td"):
-            print("YEAR:", year, "| CELL:", cell.get()[:80])
+        for table in response.xpath("//table"):
+            label = table.xpath(
+                'preceding::*[self::h3 or contains(@class, "cds-accordion-title")][1]'
+            )
+            year = self._parse_table_year(label)
+            for cell in table.css("td"):
+                print("YEAR:", year, "| CELL:", cell.get()[:80])
         for item in response.css(".meetings"):
             meeting = Meeting(
                 title=self._parse_title(item),
@@ -59,6 +60,11 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         if match is None:
             return None
         return int(match.group())
+
+    def _parse_table_year(self, label):
+        """Return the year from the table's label, or None."""
+        label_text = label.xpath("string()").get(default="").strip()
+        return self._parse_year(label_text)
 
     def _parse_title(self, item):
         """Parse or generate meeting title."""

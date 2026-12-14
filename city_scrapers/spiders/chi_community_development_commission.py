@@ -22,23 +22,25 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
     }
 
     def parse(self, response):
-        """Parse the current year's meetings, then the past years' (TODO)."""
+        """Parse the current year's meetings, then the past years'."""
         heading = response.xpath('//h3[contains(., "Meeting Schedule")]')
         heading_text = heading.xpath("string()").get(default="").strip()
         current_year = self._parse_year(heading_text)
-        # current_table holds the current year's meeting dates
         current_table = heading.xpath("following::table[1]")
-        self._parse_current_year_details(current_table, current_year)
+        self._parse_year_details(current_table, current_year)
+        self._parse_past_years(response)
 
-        # TODO: past years, in a separate method (one table per accordion card)
-        # for card in response.css(".accordion-item.card"):
-        #     card_text = card.css(".cds-accordion-title::text").get(default="")
-        #     year = self._parse_year(card_text)
-        #     table = card.css(".card-body table")
+    def _parse_past_years(self, response):
+        """Parse the meetings in each past year's accordion card."""
+        for card in response.css(".accordion-item.card"):
+            year_table = card.css("table")
+            card_text = card.css(".cds-accordion-title::text").get(default="")
+            year = self._parse_year(card_text)
+            self._parse_year_details(year_table, year)
 
-    def _parse_current_year_details(self, current_table, year):
+    def _parse_year_details(self, year_table, year):
         """Split each cell of the table into meetings and print them."""
-        for cell in current_table.css("td"):
+        for cell in year_table.css("td"):
             pieces = re.split(r"<br\s*/?>", cell.get())
             for piece in pieces:
                 texts = Selector(text=piece).css("*::text").getall()

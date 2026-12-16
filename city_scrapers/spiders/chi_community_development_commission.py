@@ -1,5 +1,7 @@
 import re
+from datetime import datetime
 
+import dateutil.parser
 from city_scrapers_core.constants import NOT_CLASSIFIED
 from city_scrapers_core.spiders import CityScrapersSpider
 from scrapy import Selector
@@ -64,11 +66,20 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                     )
 
     def _parse_detail(self, response, item_text, year):
-        """Print the detail page's status and URL (temporary check).
+        """Parse the title and start time from a meeting's detail page.
 
         item_text and year are passed from the listing page through cb_kwargs.
+        Meetings with no start time are skipped for now (see the TODO in
+        _parse_start). The results are printed as a temporary check.
         """
-        print("DETAIL:", response.status, year, item_text, response.url)
+        title = self._parse_title(response)
+        held = response.xpath('//main//p[contains(., "held at")]')
+        texts = held.css("*::text").getall()
+        held_text = " ".join(" ".join(texts).split())
+        start_time = self._parse_start(held_text, year)
+        if start_time is None:
+            return None
+        print("DETAIL:", start_time, title)
 
     def _parse_year(self, heading_text):
         """Return the 4-digit year found in the text, or None if there isn't one."""
@@ -77,9 +88,10 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             return None
         return int(match.group())
 
-    def _parse_title(self, item):
-        """Parse or generate meeting title."""
-        return ""
+    def _parse_title(self, response):
+        """Return the page heading (the <h1> inside <main>), or "" if missing."""
+        title = response.css("main h1::text").get(default="").strip()
+        return title
 
     def _parse_description(self, item):
         """Parse or generate meeting description."""
@@ -89,9 +101,25 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         """Parse or generate classification from allowed options."""
         return NOT_CLASSIFIED
 
-    def _parse_start(self, item):
-        """Parse start datetime as a naive datetime object."""
-        return None
+    def _parse_start(self, held_text, year):
+        """Return the meeting's start datetime from the "held at" sentence.
+
+        The date (e.g. "Jan. 13") is combined with the year from the listing page.
+        If the sentence has no time, the date is returned at midnight. Returns
+        None if the sentence has no date.
+        """
+        date_match = re.search(r"[A-Z][a-z]{2,8}\.?\s+\d{1,2}", held_text)
+        time_match = re.search(r"\d{1,2}(?::\d{2})?\s*[ap]\.m\.", held_text)
+        if date_match is None:
+            # TODO: March-May 2024 detail pages use a different layout with no
+            # "held at" sentence, so start is None for them. Handle separately
+            # (date from item_text on the listing page; time from the agenda?).
+            return None
+        held_date = dateutil.parser.parse(f"{date_match.group()} {year}")
+        if time_match is None:
+            return held_date
+        held_time = dateutil.parser.parse(time_match.group()).time()
+        return datetime.combine(held_date.date(), held_time)
 
     def _parse_end(self, item):
         """Parse end datetime as a naive datetime object. Added by pipeline if None."""

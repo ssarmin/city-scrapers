@@ -22,32 +22,53 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
     }
 
     def parse(self, response):
-        """Parse the current year's meetings, then the past years'."""
+        """Parse the listing page and yield a request for each detail page.
+
+        Reads the current year's table first, then the past years' accordion cards.
+        """
         heading = response.xpath('//h3[contains(., "Meeting Schedule")]')
         heading_text = heading.xpath("string()").get(default="").strip()
         current_year = self._parse_year(heading_text)
         current_table = heading.xpath("following::table[1]")
-        self._parse_year_details(current_table, current_year)
-        self._parse_past_years(response)
+        yield from self._parse_year_details(response, current_table, current_year)
+        yield from self._parse_past_years(response)
 
     def _parse_past_years(self, response):
-        """Parse the meetings in each past year's accordion card."""
+        """Yield detail-page requests from each past year's accordion card."""
         for card in response.css(".accordion-item.card"):
             year_table = card.css("table")
             card_text = card.css(".cds-accordion-title::text").get(default="")
             year = self._parse_year(card_text)
-            self._parse_year_details(year_table, year)
+            yield from self._parse_year_details(response, year_table, year)
 
-    def _parse_year_details(self, year_table, year):
-        """Split each cell of the table into meetings and print them."""
+    def _parse_year_details(self, response, year_table, year):
+        """Yield a detail-page request for each meeting in a year's table.
+
+        Meetings inside a cell are separated by <br> tags. Only links ending in
+        ".html" are followed. Meetings with no such link (canceled ones, and
+        older ones that link to PDF, video or Word files) are skipped for now.
+        """
         for cell in year_table.css("td"):
             pieces = re.split(r"<br\s*/?>", cell.get())
             for piece in pieces:
+                detail_url = Selector(text=piece).css("a::attr(href)").get()
                 texts = Selector(text=piece).css("*::text").getall()
                 item_text = " ".join(" ".join(texts).split())
                 if not item_text:
                     continue
-                print("YEAR:", year, "| ITEM:", item_text)
+                if detail_url and detail_url.endswith(".html"):
+                    yield response.follow(
+                        detail_url,
+                        callback=self._parse_detail,
+                        cb_kwargs={"item_text": item_text, "year": year},
+                    )
+
+    def _parse_detail(self, response, item_text, year):
+        """Print the detail page's status and URL (temporary check).
+
+        item_text and year are passed from the listing page through cb_kwargs.
+        """
+        print("DETAIL:", response.status, year, item_text, response.url)
 
     def _parse_year(self, heading_text):
         """Return the 4-digit year found in the text, or None if there isn't one."""
@@ -73,11 +94,11 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         return None
 
     def _parse_end(self, item):
-        """Parse end datetime as a naive datetime object. Added by pipeline if None"""
+        """Parse end datetime as a naive datetime object. Added by pipeline if None."""
         return None
 
     def _parse_time_notes(self, item):
-        """Parse any additional notes on the timing of the meeting"""
+        """Parse any additional notes on the timing of the meeting."""
         return ""
 
     def _parse_all_day(self, item):

@@ -1,9 +1,9 @@
 import re
 from datetime import datetime
 
-import dateutil.parser
 from city_scrapers_core.constants import NOT_CLASSIFIED
 from city_scrapers_core.spiders import CityScrapersSpider
+from dateutil.parser import parse as dateutil_parse
 from scrapy import Selector
 
 
@@ -66,7 +66,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                     )
 
     def _parse_detail(self, response, item_text, year):
-        """Parse the title and start time from a meeting's detail page.
+        """Parse the title, location and start time from a meeting's detail page.
 
         item_text and year are passed from the listing page through cb_kwargs.
         Meetings with no start time are skipped for now (see the TODO in
@@ -76,10 +76,11 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         held = response.xpath('//main//p[contains(., "held at")]')
         texts = held.css("*::text").getall()
         held_text = " ".join(" ".join(texts).split())
+        location = self._parse_location(held_text)
         start_time = self._parse_start(held_text, year)
         if start_time is None:
             return None
-        print("DETAIL:", start_time, title)
+        print("DETAIL:", start_time, title, "location: ", location)
 
     def _parse_year(self, heading_text):
         """Return the 4-digit year found in the text, or None if there isn't one."""
@@ -115,10 +116,10 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             # "held at" sentence, so start is None for them. Handle separately
             # (date from item_text on the listing page; time from the agenda?).
             return None
-        held_date = dateutil.parser.parse(f"{date_match.group()} {year}")
+        held_date = dateutil_parse(f"{date_match.group()} {year}")
         if time_match is None:
             return held_date
-        held_time = dateutil.parser.parse(time_match.group()).time()
+        held_time = dateutil_parse(time_match.group()).time()
         return datetime.combine(held_date.date(), held_time)
 
     def _parse_end(self, item):
@@ -133,11 +134,21 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         """Parse or generate all-day status. Defaults to False."""
         return False
 
-    def _parse_location(self, item):
-        """Parse or generate location."""
+    def _parse_location(self, held_text):
+        """Return City Hall as the meeting location.
+
+        If the "held at" sentence names a room (e.g. "Room 1103" or "Council
+        Chambers"), the room is included in the address.
+        """
+        location_match = re.search(r"Room\s+\w+|Council Chambers", held_text)
+        if location_match is None:
+            return {
+                "address": "121 N LaSalle St, Chicago, IL 60602",
+                "name": "City Hall",
+            }
         return {
-            "address": "",
-            "name": "",
+            "address": f"121 N LaSalle St, {location_match.group()}, Chicago, IL 60602",
+            "name": "City Hall",
         }
 
     def _parse_links(self, item):

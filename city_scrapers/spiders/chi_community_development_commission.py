@@ -137,18 +137,20 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
     def _parse_location(self, held_text):
         """Return City Hall as the meeting location.
 
-        If the "held at" sentence names a room (e.g. "Room 1103" or "Council
-        Chambers"), the room is included in the address.
+        The address is always City Hall's street address. If the "held at"
+        sentence names a room (e.g. "Room 1103" or "Council Chambers"), the room
+        is added to the name, e.g. "City Hall, Room 1103".
         """
         location_match = re.search(r"Room\s+\w+|Council Chambers", held_text)
+        _address = "121 N LaSalle St, Chicago, IL 60602"
         if location_match is None:
             return {
-                "address": "121 N LaSalle St, Chicago, IL 60602",
+                "address": _address,
                 "name": "City Hall",
             }
         return {
-            "address": f"121 N LaSalle St, {location_match.group()}, Chicago, IL 60602",
-            "name": "City Hall",
+            "address": _address,
+            "name": f"City Hall, {location_match.group()}",
         }
 
     def _parse_links(self, item):

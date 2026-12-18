@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 
-from city_scrapers_core.constants import NOT_CLASSIFIED
+from city_scrapers_core.constants import COMMISSION
 from city_scrapers_core.spiders import CityScrapersSpider
 from dateutil.parser import parse as dateutil_parse
 from scrapy import Selector
@@ -27,8 +27,15 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         """Parse the listing page and yield a request for each detail page.
 
         Reads the current year's table first, then the past years' accordion cards.
+        If the "Meeting Schedule" heading is missing, a warning is logged and the
+        past years are still read.
         """
         heading = response.xpath('//h3[contains(., "Meeting Schedule")]')
+        if not heading:
+            self.logger.warning(
+                "Meeting Schedule heading not found on %s; layout may have changed",
+                response.url,
+            )
         heading_text = heading.xpath("string()").get(default="").strip()
         current_year = self._parse_year(heading_text)
         current_table = heading.xpath("following::table[1]")
@@ -36,8 +43,18 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         yield from self._parse_past_years(response)
 
     def _parse_past_years(self, response):
-        """Yield detail-page requests from each past year's accordion card."""
-        for card in response.css(".accordion-item.card"):
+        """Yield detail-page requests from each past year's accordion card.
+
+        Logs a warning and yields nothing if no cards are found.
+        """
+        cards = response.css(".accordion-item.card")
+        if not cards:
+            self.logger.warning(
+                "Past-year accordion cards not found on %s; layout may have changed",
+                response.url,
+            )
+            return
+        for card in cards:
             year_table = card.css("table")
             card_text = card.css(".cds-accordion-title::text").get(default="")
             year = self._parse_year(card_text)
@@ -62,17 +79,19 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                     yield response.follow(
                         detail_url,
                         callback=self._parse_detail,
+                        errback=self._handle_error,
                         cb_kwargs={"item_text": item_text, "year": year},
                     )
 
     def _parse_detail(self, response, item_text, year):
-        """Parse the title, location and start time from a meeting's detail page.
+        """Parse the start time, location and links from a meeting's detail page.
 
         item_text and year are passed from the listing page through cb_kwargs.
-        Meetings with no start time are skipped for now (see the TODO in
-        _parse_start). The results are printed as a temporary check.
+        Meetings with no start time are logged as a warning and skipped for now
+        (see the TODO in _parse_start). The results are printed as a temporary
+        check.
         """
-        title = self._parse_title(response)
+        title = self._parse_title()
         held = response.xpath('//main//p[contains(., "held at")]')
         texts = held.css("*::text").getall()
         held_text = " ".join(" ".join(texts).split())
@@ -83,6 +102,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         for l_text in link_texts:
             links = links + self._parse_links(l_text, response)
         if start_time is None:
+            self.logger.warning("Start time is not listed for %s", response.url)
             return None
         print("DETAIL:", start_time, title, "location: ", location, links)
 
@@ -93,25 +113,42 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             return None
         return int(match.group())
 
-    def _parse_title(self, response):
-        """Return the page heading (the <h1> inside <main>), or "" if missing."""
-        title = response.css("main h1::text").get(default="").strip()
+    def _parse_title(self):
+        """Return the meeting title, which is the same for every meeting.
+
+        The page's <h1> isn't used because it starts with the month and year
+        (e.g. "January 2026 Community Development Commission Hearing"), which is
+        already in start, and its last word varies ("Hearing" or "meeting").
+        """
+        title = "Community Development Commission"
         return title
 
     def _parse_description(self, item):
         """Parse or generate meeting description."""
         return ""
 
-    def _parse_classification(self, item):
-        """Parse or generate classification from allowed options."""
-        return NOT_CLASSIFIED
+    def _handle_error(self, failure):
+        """Log a detail-page request that failed.
+
+        Scrapy calls this instead of _parse_detail when the request fails, e.g. a
+        404 or 403 response, a timeout or a DNS error. The listing-page values
+        (item_text and year) are in failure.request.cb_kwargs.
+        """
+        self.logger.error(
+            "Detail page failed: %s (%s)", failure.request.url, repr(failure.value)
+        )
+
+    def _parse_classification(self):
+        """Return COMMISSION, the classification for every meeting of this agency."""
+        return COMMISSION
 
     def _parse_start(self, held_text, year):
         """Return the meeting's start datetime from the "held at" sentence.
 
         The date (e.g. "Jan. 13") is combined with the year from the listing page.
         If the sentence has no time, the date is returned at midnight. Returns
-        None if the sentence has no date.
+        None if the sentence has no date, or if the date or time can't be read
+        (a warning is logged).
         """
         date_match = re.search(r"[A-Z][a-z]{2,8}\.?\s+\d{1,2}", held_text)
         time_match = re.search(r"\d{1,2}(?::\d{2})?\s*[ap]\.m\.", held_text)
@@ -120,10 +157,14 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             # "held at" sentence, so start is None for them. Handle separately
             # (date from item_text on the listing page; time from the agenda?).
             return None
-        held_date = dateutil_parse(f"{date_match.group()} {year}")
-        if time_match is None:
-            return held_date
-        held_time = dateutil_parse(time_match.group()).time()
+        try:
+            held_date = dateutil_parse(f"{date_match.group()} {year}")
+            if time_match is None:
+                return held_date
+            held_time = dateutil_parse(time_match.group()).time()
+        except ValueError:
+            self.logger.warning("Could not read date or time: %s", held_text)
+            return None
         return datetime.combine(held_date.date(), held_time)
 
     def _parse_end(self, item):
@@ -163,7 +204,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         Looks in the last paragraph of <main> (e.g. "Agenda | Video | Minutes") and
         returns a one-item list like [{"href": "https://...", "title": "Agenda"}],
         with the href made absolute. Returns an empty list if the page has no such
-        link.
+        link or the link has no href.
         """
         content = response.xpath(
             "(//main//p)[last()]/a[contains(., $text)]", text=link_title
@@ -171,9 +212,11 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         if not content:
             return []
         link = content.attrib.get("href")
+        if link is None:
+            return []
         link = response.urljoin(link)
         return [{"href": link, "title": link_title}]
 
     def _parse_source(self, response):
-        """Parse or generate source."""
+        """Return the detail page's URL as the meeting's source."""
         return response.url

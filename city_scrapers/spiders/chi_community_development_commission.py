@@ -97,10 +97,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         held_text = " ".join(" ".join(texts).split())
         location = self._parse_location(held_text)
         start_time = self._parse_start(held_text, year)
-        link_texts = ["Agenda", "Video", "Minutes"]
-        links = []
-        for l_text in link_texts:
-            links = links + self._parse_links(l_text, response)
+        links = self._parse_links(response)
         if start_time is None:
             self.logger.warning("Start time is not listed for %s", response.url)
             return None
@@ -198,24 +195,26 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             "name": f"City Hall, {location_match.group()}",
         }
 
-    def _parse_links(self, link_title, response):
-        """Return the link titled link_title from the bottom of the detail page.
+    def _parse_links(self, response):
+        """Return the Agenda, Video and Minutes links from the bottom of the page.
 
         Looks in the last paragraph of <main> (e.g. "Agenda | Video | Minutes") and
-        returns a one-item list like [{"href": "https://...", "title": "Agenda"}],
-        with the href made absolute. Returns an empty list if the page has no such
-        link or the link has no href.
+        returns a list like [{"href": "https://...", "title": "Agenda"}, ...], with
+        each href made absolute. A link that is missing or has no href is left out,
+        so the list can be shorter (e.g. no Minutes) or empty.
         """
-        content = response.xpath(
-            "(//main//p)[last()]/a[contains(., $text)]", text=link_title
-        )
-        if not content:
-            return []
-        link = content.attrib.get("href")
-        if link is None:
-            return []
-        link = response.urljoin(link)
-        return [{"href": link, "title": link_title}]
+        link_texts = ["Agenda", "Video", "Minutes"]
+        links = []
+        for link_title in link_texts:
+            content = response.xpath(
+                "(//main//p)[last()]/a[contains(., $text)]", text=link_title
+            )
+            if content:
+                link = content.attrib.get("href")
+                if link:
+                    link = response.urljoin(link)
+                    links.append({"href": link, "title": link_title})
+        return links
 
     def _parse_source(self, response):
         """Return the detail page's URL as the meeting's source."""

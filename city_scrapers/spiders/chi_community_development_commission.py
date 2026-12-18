@@ -78,9 +78,13 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         held_text = " ".join(" ".join(texts).split())
         location = self._parse_location(held_text)
         start_time = self._parse_start(held_text, year)
+        link_texts = ["Agenda", "Video", "Minutes"]
+        links = []
+        for l_text in link_texts:
+            links = links + self._parse_links(l_text, response)
         if start_time is None:
             return None
-        print("DETAIL:", start_time, title, "location: ", location)
+        print("DETAIL:", start_time, title, "location: ", location, links)
 
     def _parse_year(self, heading_text):
         """Return the 4-digit year found in the text, or None if there isn't one."""
@@ -153,9 +157,22 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             "name": f"City Hall, {location_match.group()}",
         }
 
-    def _parse_links(self, item):
-        """Parse or generate links."""
-        return [{"href": "", "title": ""}]
+    def _parse_links(self, link_title, response):
+        """Return the link titled link_title from the bottom of the detail page.
+
+        Looks in the last paragraph of <main> (e.g. "Agenda | Video | Minutes") and
+        returns a one-item list like [{"href": "https://...", "title": "Agenda"}],
+        with the href made absolute. Returns an empty list if the page has no such
+        link.
+        """
+        content = response.xpath(
+            "(//main//p)[last()]/a[contains(., $text)]", text=link_title
+        )
+        if not content:
+            return []
+        link = content.attrib.get("href")
+        link = response.urljoin(link)
+        return [{"href": link, "title": link_title}]
 
     def _parse_source(self, response):
         """Parse or generate source."""

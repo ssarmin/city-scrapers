@@ -2,6 +2,7 @@ import re
 from datetime import datetime
 
 from city_scrapers_core.constants import COMMISSION
+from city_scrapers_core.items import Meeting
 from city_scrapers_core.spiders import CityScrapersSpider
 from dateutil.parser import parse as dateutil_parse
 from scrapy import Selector
@@ -102,7 +103,10 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         if start_time is None:
             self.logger.warning("Could not parse start for %s", response.url)
             return None
-        print("DETAIL:", start_time, title, "location: ", location, links, time_notes)
+        # print("DETAIL:", start_time, title, "location: ", location, links, time_notes)
+        yield self._build_meeting(
+            title, response, item_text, start_time, time_notes, location, links
+        )
 
     def _parse_year(self, heading_text):
         """Return the 4-digit year found in the text, or None if there isn't one."""
@@ -110,6 +114,26 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         if match is None:
             return None
         return int(match.group())
+
+    def _build_meeting(
+        self, title, response, item_text, start_time, time_notes, location, links
+    ):
+        """..."""
+        meeting = Meeting(
+            title=title,
+            description="",
+            classification=self._parse_classification(),
+            start=start_time,
+            end=None,  # pipeline adds +2 hours
+            all_day=False,
+            time_notes=time_notes,
+            location=location,
+            links=links,
+            source=self._parse_source(response),
+        )
+        meeting["status"] = self._get_status(meeting, text=item_text)
+        meeting["id"] = self._get_id(meeting)
+        return meeting
 
     def _parse_title(self):
         """Return the meeting title, which is the same for every meeting.
@@ -213,7 +237,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         each href made absolute. A link that is missing or has no href is left out,
         so the list can be shorter (e.g. no Minutes) or empty.
         """
-        link_texts = ["Agenda", "Video", "Minutes"]
+        link_texts = ["Agenda", "Minutes", "Video"]
         links = []
         for link_title in link_texts:
             content = response.xpath(

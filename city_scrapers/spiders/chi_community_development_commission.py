@@ -84,24 +84,25 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                     )
 
     def _parse_detail(self, response, item_text, year):
-        """Parse the start time, location and links from a meeting's detail page.
+        """Parse the start, time notes, location and links from a detail page.
 
-        item_text and year are passed from the listing page through cb_kwargs.
-        Meetings with no start time are logged as a warning and skipped for now
-        (see the TODO in _parse_start). The results are printed as a temporary
-        check.
+        item_text (the meeting's date on the listing page, e.g. "Jan. 13") and
+        year are passed from the listing page through cb_kwargs. If the start
+        can't be parsed, a warning is logged and the meeting is skipped. The
+        results are printed as a temporary check.
         """
         title = self._parse_title()
         held = response.xpath('//main//p[contains(., "held at")]')
         texts = held.css("*::text").getall()
         held_text = " ".join(" ".join(texts).split())
         location = self._parse_location(held_text)
-        start_time = self._parse_start(held_text, year)
+        start_time = self._parse_start(item_text, held_text, year)
+        time_notes = self._parse_time_notes(held_text)
         links = self._parse_links(response)
         if start_time is None:
-            self.logger.warning("Start time is not listed for %s", response.url)
+            self.logger.warning("Could not parse start for %s", response.url)
             return None
-        print("DETAIL:", start_time, title, "location: ", location, links)
+        print("DETAIL:", start_time, title, "location: ", location, links, time_notes)
 
     def _parse_year(self, heading_text):
         """Return the 4-digit year found in the text, or None if there isn't one."""
@@ -139,20 +140,18 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         """Return COMMISSION, the classification for every meeting of this agency."""
         return COMMISSION
 
-    def _parse_start(self, held_text, year):
-        """Return the meeting's start datetime from the "held at" sentence.
+    def _parse_start(self, item_text, held_text, year):
+        """Return the meeting's start datetime.
 
-        The date (e.g. "Jan. 13") is combined with the year from the listing page.
-        If the sentence has no time, the date is returned at midnight. Returns
-        None if the sentence has no date, or if the date or time can't be read
-        (a warning is logged).
+        The date comes from item_text on the listing page (e.g. "Jan. 13") and is
+        combined with the table's year. The time (e.g. "1:30 p.m.") comes from the
+        detail page's "held at" sentence. If there is no time, the date is returned
+        at midnight (see _parse_time_notes). Returns None if item_text has no date,
+        or if the date or time can't be read (a warning is logged).
         """
-        date_match = re.search(r"[A-Z][a-z]{2,8}\.?\s+\d{1,2}", held_text)
+        date_match = re.search(r"[A-Z][a-z]{2,8}\.?\s+\d{1,2}", item_text)
         time_match = re.search(r"\d{1,2}(?::\d{2})?\s*[ap]\.m\.", held_text)
         if date_match is None:
-            # TODO: March-May 2024 detail pages use a different layout with no
-            # "held at" sentence, so start is None for them. Handle separately
-            # (date from item_text on the listing page; time from the agenda?).
             return None
         try:
             held_date = dateutil_parse(f"{date_match.group()} {year}")
@@ -168,8 +167,19 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         """Parse end datetime as a naive datetime object. Added by pipeline if None."""
         return None
 
-    def _parse_time_notes(self, item):
-        """Parse any additional notes on the timing of the meeting."""
+    def _parse_time_notes(self, held_text):
+        """Return a note when the detail page doesn't give a start time.
+
+        If the "held at" sentence has a time, returns an empty string. If not
+        (e.g. the March-May 2024 pages), the start is set to midnight, so the note
+        asks the reader to check the meeting source and attachments for the time.
+        """
+        time_match = re.search(r"\d{1,2}(?::\d{2})?\s*[ap]\.m\.", held_text)
+        if time_match is None:
+            return (
+                "Please check the meeting source and attachments for the meeting's"
+                " start time details."
+            )
         return ""
 
     def _parse_all_day(self, item):

@@ -1,10 +1,12 @@
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from city_scrapers_core.constants import COMMISSION
 from city_scrapers_core.items import Meeting
 from city_scrapers_core.spiders import CityScrapersSpider
 from dateutil.parser import parse as dateutil_parse
+from dateutil.relativedelta import relativedelta
 from scrapy import Selector
 
 
@@ -12,6 +14,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
     name = "chi_community_development_commission"
     agency = "Chicago Community Development Commission"
     timezone = "America/Chicago"
+    lookback_years = 5
     start_urls = [
         "https://www.chicago.gov/city/en/depts/dcd/community-development-commission/meetings--agendas-and-video-archives.html?wcmmode=disabled"  # noqa
     ]
@@ -30,9 +33,14 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         Yields a request for each meeting with a detail page, and a Meeting for
         each one without (see _parse_year_details). Reads the current year's table
         first, then the past years' accordion cards.
+        Only meetings from the last lookback_years years are kept. The cutoff date
+        is worked out here in Chicago time, on every run, so the window moves
+        forward on its own; it is passed down to _parse_year_details.
         If the "Meeting Schedule" heading is missing, a warning is logged and the
         past years are still read.
         """
+        now = datetime.now(ZoneInfo(self.timezone)).replace(tzinfo=None)
+        cutoff_date = now - relativedelta(years=self.lookback_years)
         heading = response.xpath('//h3[contains(., "Meeting Schedule")]')
         if not heading:
             self.logger.warning(
@@ -42,14 +50,17 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         heading_text = heading.xpath("string()").get(default="").strip()
         current_year = self._parse_year(heading_text)
         current_table = heading.xpath("following::table[1]")
-        yield from self._parse_year_details(response, current_table, current_year)
-        yield from self._parse_past_years(response)
+        yield from self._parse_year_details(
+            response, current_table, current_year, cutoff_date
+        )
+        yield from self._parse_past_years(response, cutoff_date)
 
-    def _parse_past_years(self, response):
+    def _parse_past_years(self, response, cutoff_date):
         """Yield requests and Meetings from each past year's accordion card.
 
-        Each card's table is handled by _parse_year_details. Logs a warning and
-        yields nothing if no cards are found.
+        Each card's table is handled by _parse_year_details, which skips meetings
+        older than cutoff_date. Logs a warning and yields nothing if no cards are
+        found.
         """
         cards = response.css(".accordion-item.card")
         if not cards:
@@ -62,16 +73,19 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             year_table = card.css("table")
             card_text = card.css(".cds-accordion-title::text").get(default="")
             year = self._parse_year(card_text)
-            yield from self._parse_year_details(response, year_table, year)
+            yield from self._parse_year_details(response, year_table, year, cutoff_date)
 
-    def _parse_year_details(self, response, year_table, year):
+    def _parse_year_details(self, response, year_table, year, cutoff_date):
         """Yield a request or a Meeting for each meeting in a year's table.
 
-        Meetings inside a cell are separated by <br> tags. A meeting whose link
-        ends in ".html" has a detail page, so a request to it is yielded. Any other
-        meeting (canceled ones, and older ones that link to PDF, video or Word
-        files) is built from the listing text: start at midnight with a time note,
-        City Hall as the location and no links for now.
+        Meetings inside a cell are separated by <br> tags. Each meeting's date is
+        read from the listing text and the table's year. A meeting with no date,
+        or one older than cutoff_date (see parse), is skipped before any detail
+        page is requested. A meeting whose link ends in ".html" has a detail page,
+        so a request to it is yielded. Any other meeting (canceled ones, and older
+        ones that link to PDF or video files) is built from the listing text:
+        start at midnight with a time note, City Hall as the location and no links
+        for now.
         """
         for cell in year_table.css("td"):
             pieces = re.split(r"<br\s*/?>", cell.get())
@@ -82,6 +96,9 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                 item_text = " ".join(" ".join(texts).split())
                 if not item_text:
                     continue
+                start_time = self._parse_start(item_text, "", year)
+                if start_time is None or start_time < cutoff_date:
+                    continue
                 if detail_url and detail_url.endswith(".html"):
                     yield response.follow(
                         detail_url,
@@ -90,9 +107,6 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                         cb_kwargs={"item_text": item_text, "year": year},
                     )
                 else:
-                    start_time = self._parse_start(item_text, "", year)
-                    if start_time is None:
-                        continue
                     yield self._build_meeting(
                         self._parse_title(),
                         response,

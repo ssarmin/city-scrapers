@@ -103,7 +103,6 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         if start_time is None:
             self.logger.warning("Could not parse start for %s", response.url)
             return None
-        # print("DETAIL:", start_time, title, "location: ", location, links, time_notes)
         yield self._build_meeting(
             title, response, item_text, start_time, time_notes, location, links
         )

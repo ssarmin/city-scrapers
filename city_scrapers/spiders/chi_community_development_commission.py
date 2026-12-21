@@ -25,9 +25,11 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
     }
 
     def parse(self, response):
-        """Parse the listing page and yield a request for each detail page.
+        """Parse the listing page and yield requests and Meetings.
 
-        Reads the current year's table first, then the past years' accordion cards.
+        Yields a request for each meeting with a detail page, and a Meeting for
+        each one without (see _parse_year_details). Reads the current year's table
+        first, then the past years' accordion cards.
         If the "Meeting Schedule" heading is missing, a warning is logged and the
         past years are still read.
         """
@@ -44,9 +46,10 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         yield from self._parse_past_years(response)
 
     def _parse_past_years(self, response):
-        """Yield detail-page requests from each past year's accordion card.
+        """Yield requests and Meetings from each past year's accordion card.
 
-        Logs a warning and yields nothing if no cards are found.
+        Each card's table is handled by _parse_year_details. Logs a warning and
+        yields nothing if no cards are found.
         """
         cards = response.css(".accordion-item.card")
         if not cards:
@@ -62,17 +65,20 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             yield from self._parse_year_details(response, year_table, year)
 
     def _parse_year_details(self, response, year_table, year):
-        """Yield a detail-page request for each meeting in a year's table.
+        """Yield a request or a Meeting for each meeting in a year's table.
 
-        Meetings inside a cell are separated by <br> tags. Only links ending in
-        ".html" are followed. Meetings with no such link (canceled ones, and
-        older ones that link to PDF, video or Word files) are skipped for now.
+        Meetings inside a cell are separated by <br> tags. A meeting whose link
+        ends in ".html" has a detail page, so a request to it is yielded. Any other
+        meeting (canceled ones, and older ones that link to PDF, video or Word
+        files) is built from the listing text: start at midnight with a time note,
+        City Hall as the location and no links for now.
         """
         for cell in year_table.css("td"):
             pieces = re.split(r"<br\s*/?>", cell.get())
             for piece in pieces:
-                detail_url = Selector(text=piece).css("a::attr(href)").get()
-                texts = Selector(text=piece).css("*::text").getall()
+                item = Selector(text=piece)
+                detail_url = item.css("a::attr(href)").get()
+                texts = item.css("*::text").getall()
                 item_text = " ".join(" ".join(texts).split())
                 if not item_text:
                     continue
@@ -83,14 +89,27 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                         errback=self._handle_error,
                         cb_kwargs={"item_text": item_text, "year": year},
                     )
+                else:
+                    start_time = self._parse_start(item_text, "", year)
+                    if start_time is None:
+                        continue
+                    yield self._build_meeting(
+                        self._parse_title(),
+                        response,
+                        item_text,
+                        start_time,
+                        self._parse_time_notes(""),
+                        self._parse_location(""),
+                        [],
+                    )
 
     def _parse_detail(self, response, item_text, year):
         """Parse the start, time notes, location and links from a detail page.
 
         item_text (the meeting's date on the listing page, e.g. "Jan. 13") and
         year are passed from the listing page through cb_kwargs. If the start
-        can't be parsed, a warning is logged and the meeting is skipped. The
-        results are printed as a temporary check.
+        can't be parsed, a warning is logged and the meeting is skipped.
+        Otherwise the Meeting is yielded.
         """
         title = self._parse_title()
         held = response.xpath('//main//p[contains(., "held at")]')
@@ -102,7 +121,7 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         links = self._parse_links(response)
         if start_time is None:
             self.logger.warning("Could not parse start for %s", response.url)
-            return None
+            return
         yield self._build_meeting(
             title, response, item_text, start_time, time_notes, location, links
         )
@@ -117,7 +136,13 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
     def _build_meeting(
         self, title, response, item_text, start_time, time_notes, location, links
     ):
-        """..."""
+        """Return a Meeting from the parsed values, with its status and id set.
+
+        response is the page the meeting comes from (detail page or listing); its
+        URL is used as the source. item_text is the listing text, which
+        _get_status checks for "Canceled". end is left as None, so the pipeline
+        sets it to two hours after start.
+        """
         meeting = Meeting(
             title=title,
             description="",
@@ -143,10 +168,6 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         """
         title = "Community Development Commission"
         return title
-
-    def _parse_description(self, item):
-        """Parse or generate meeting description."""
-        return ""
 
     def _handle_error(self, failure):
         """Log a detail-page request that failed.
@@ -186,10 +207,6 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             return None
         return datetime.combine(held_date.date(), held_time)
 
-    def _parse_end(self, item):
-        """Parse end datetime as a naive datetime object. Added by pipeline if None."""
-        return None
-
     def _parse_time_notes(self, held_text):
         """Return a note when the detail page doesn't give a start time.
 
@@ -204,10 +221,6 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                 " start time details."
             )
         return ""
-
-    def _parse_all_day(self, item):
-        """Parse or generate all-day status. Defaults to False."""
-        return False
 
     def _parse_location(self, held_text):
         """Return City Hall as the meeting location.
@@ -250,5 +263,9 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         return links
 
     def _parse_source(self, response):
-        """Return the detail page's URL as the meeting's source."""
+        """Return the page's URL as the meeting's source.
+
+        This is the detail page for meetings that have one, and the listing page
+        for the others.
+        """
         return response.url

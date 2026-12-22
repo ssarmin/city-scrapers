@@ -83,9 +83,9 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         or one older than cutoff_date (see parse), is skipped before any detail
         page is requested. A meeting whose link ends in ".html" has a detail page,
         so a request to it is yielded. Any other meeting (canceled ones, and older
-        ones that link to PDF or video files) is built from the listing text:
-        start at midnight with a time note, City Hall as the location and no links
-        for now.
+        ones that link to PDF or video files) is built from the listing: start at
+        midnight with a time note, City Hall as the location and links from the
+        meeting's own <a> tags (see _parse_links).
         """
         for cell in year_table.css("td"):
             pieces = re.split(r"<br\s*/?>", cell.get())
@@ -114,16 +114,17 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
                         start_time,
                         self._parse_time_notes(""),
                         self._parse_location(""),
-                        [],
+                        self._parse_links(response, item.css("a")),
                     )
 
     def _parse_detail(self, response, item_text, year):
         """Parse the start, time notes, location and links from a detail page.
 
         item_text (the meeting's date on the listing page, e.g. "Jan. 13") and
-        year are passed from the listing page through cb_kwargs. If the start
-        can't be parsed, a warning is logged and the meeting is skipped.
-        Otherwise the Meeting is yielded.
+        year are passed from the listing page through cb_kwargs. The links are the
+        <a> tags in the last paragraph of <main> (e.g. "Agenda | Video | Minutes").
+        If the start can't be parsed, a warning is logged and the meeting is
+        skipped. Otherwise the Meeting is yielded.
         """
         title = self._parse_title()
         held = response.xpath('//main//p[contains(., "held at")]')
@@ -132,7 +133,8 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         location = self._parse_location(held_text)
         start_time = self._parse_start(item_text, held_text, year)
         time_notes = self._parse_time_notes(held_text)
-        links = self._parse_links(response)
+        anchors = response.xpath("(//main//p)[last()]/a")
+        links = self._parse_links(response, anchors)
         if start_time is None:
             self.logger.warning("Could not parse start for %s", response.url)
             return
@@ -255,20 +257,20 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
             "name": f"City Hall, {location_match.group()}",
         }
 
-    def _parse_links(self, response):
-        """Return the Agenda, Video and Minutes links from the bottom of the page.
+    def _parse_links(self, response, anchors):
+        """Return the Agenda, Minutes and Video links found in anchors.
 
-        Looks in the last paragraph of <main> (e.g. "Agenda | Video | Minutes") and
-        returns a list like [{"href": "https://...", "title": "Agenda"}, ...], with
-        each href made absolute. A link that is missing or has no href is left out,
-        so the list can be shorter (e.g. no Minutes) or empty.
+        anchors is one meeting's <a> tags, selected by the caller from a detail
+        page or from the listing. Each tag is matched by its text. Returns a list
+        like [{"href": "https://...", "title": "Agenda"}, ...], always in the order
+        Agenda, Minutes, Video, with each href made absolute using response. A link
+        that is missing or has no href is left out, so the list can be shorter
+        (e.g. no Minutes) or empty (e.g. for a canceled meeting).
         """
         link_texts = ["Agenda", "Minutes", "Video"]
         links = []
         for link_title in link_texts:
-            content = response.xpath(
-                "(//main//p)[last()]/a[contains(., $text)]", text=link_title
-            )
+            content = anchors.xpath("(self::a[contains(., $text)])", text=link_title)
             if content:
                 link = content.attrib.get("href")
                 if link:

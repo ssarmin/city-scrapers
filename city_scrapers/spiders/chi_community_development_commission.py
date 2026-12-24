@@ -198,7 +198,10 @@ class ChiCommunityDevelopmentCommissionSpider(CityScrapersSpider):
         link_texts = ["Agenda", "Minutes", "Video"]
         links = []
         for link_title in link_texts:
-            content = anchors.xpath("(self::a[contains(., $text)])", text=link_title)
+            content = anchors.xpath(
+                "(self::a[contains(., $text) or contains(@href, $text)])",
+                text=link_title,
+            )
             if content:
                 link = content.attrib.get("href")
                 if link:

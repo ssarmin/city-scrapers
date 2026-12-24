@@ -55,6 +55,7 @@ def test_location(parsed_items):
 
 def test_links(parsed_items):
     assert len(parsed_items[0]["links"]) == 0
+    assert len(parsed_items[9]["links"]) == 1
     assert len(parsed_items[12]["links"]) == 2
     assert parsed_items[12]["links"][0]["title"] == "Minutes"
     assert parsed_items[12]["links"][1]["title"] == "Video"
